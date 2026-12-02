@@ -70,7 +70,7 @@ Use the Task tool with:
 
 Prompt shape:
 
-Do not add a capture procedure to the prompt. The agent file is the procedure. User options are only the switches below.
+Do not add a capture procedure to the prompt. The agent file and `references/full-page-capture.md` are the procedure. Do not paste extra full-page, stitch, or zoom instructions into the Task prompt; the taker already encodes them. User options are only the switches below.
 
 ```text
 Fill second-pass-screenshot stubs in the artifact below. Follow the agent instructions you were given and skills/second-pass-screenshots/stub-contract.md.
@@ -99,7 +99,8 @@ If the user gives a different absolute origin, rewrite only the origin on stub `
 - Do **not** call browser tools in the parent turn.
 - After the subagent finishes, present the summary (captured vs blocked ids, plus any `capture-note`) and the artifact path.
 - The capture result is the PNG at each `image` path and the markdown image immediately after that fence. The fence stays. A preview that does not render local images is not a missing screenshot.
-- Surface **blocked** stubs and likely next steps (finish sign-in in the browser pane, allowlist, fix `url`/`ready`/`selector`). A follow-up capture after sign-in uses `retry blocked: yes`.
+- Surface **blocked** stubs and likely next steps (finish sign-in in the browser pane, allowlist, fix `url`/`ready`/`selector`, install Pillow for stitch). A follow-up capture after sign-in uses `retry blocked: yes`.
+- For `capture: fullPage`, a `captured` stub should have a PNG as tall as the page (or a `capture-note` that it was stitched). Viewport-only images with no note are a failed capture.
 
 ### Retries (capture)
 

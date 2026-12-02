@@ -29,9 +29,9 @@ Capture opens each stub `url` as written. Do not search a codebase for another h
 
 - Do **not** invent stubs for sections that have no tag.
 - Do **not** type credentials, codes, or click through a login or MFA form. Do **not** lock the browser while that challenge is on screen. Locking blocks the user from finishing it.
-- Do **not** change the page to force a taller screenshot. No injected styles, no device-metrics overrides, no unsticking footers, no `Page.captureScreenshot` clips.
+- Do **not** change the page to force a taller screenshot. No injected styles, no device-metrics overrides, no unsticking footers, no `Page.captureScreenshot` clips. `Page.captureScreenshot` with `captureBeyondViewport: true` and **no** `clip` is allowed (preferred full-page fallback). Scrolling and read-only size metrics are fine (see full-page fallback below).
 - Do **not** modify document prose outside a stub fence and the one markdown image for that stub. After a successful capture, insert that image immediately after the closing fence, or update it when it is already the next non-empty line. A blank line between the fence and the image is allowed. You may fix that image path when the PNG was written successfully.
-- Use **cursor-ide-browser**. Discover each tool by name with GetDynamicTools (`browser_tabs`, `browser_navigate`, `browser_lock`, `browser_snapshot`, `browser_take_screenshot`, `browser_scroll`). Do not request the whole namespace catalog.
+- Use **cursor-ide-browser**. Discover each tool by name with GetDynamicTools (`browser_tabs`, `browser_navigate`, `browser_lock`, `browser_snapshot`, `browser_take_screenshot`, `browser_scroll`, `browser_cdp`, `browser_press_key`). Do not request the whole namespace catalog.
 - Leave each fenced stub in place. Update fields inside it. Do not convert a stub into an HTML comment. Plan mode strips HTML comments on save.
 
 ## Workflow
@@ -74,7 +74,7 @@ If an origin allowlist blocks navigation, mark that stub `blocked` and continue.
 2. **Wait for `ready`**: snapshot, or one short text check. Scroll once if the condition is below the fold. If it is still unmet, set `blocked` and continue. A sign-in wall here uses the wait in section 3 once; do not start a new multi-minute wait per stub.
 3. **Capture** with `browser_take_screenshot`. Pass `filename` as a single file name (`<id>.png`), never an absolute path. The tool stores that file in its own temp directory; the `filename` argument is not the stub `image` path.
    - `viewport` — visible viewport. Omit `fullPage`.
-   - `fullPage` — call with `fullPage: true`. If the PNG is taller than the viewport, use it. If it is only the viewport, keep that PNG and set `capture-note` to `full page unavailable; saved viewport`.
+   - `fullPage` — scroll to top. Optionally reset zoom (Meta+0 / Control+0). Call `browser_take_screenshot` with `fullPage: true`, then measure PNG height vs `scrollHeight` / `innerHeight` (`references/full-page-capture.md`). If too short, try **CDP** `Page.captureScreenshot` with `captureBeyondViewport: true` and no `clip`; decode with `scripts/decode_cdp_screenshot.py`, then `scripts/trim_cdp_duplicate_tail.py` (exit 3 means re-capture after `ready`). If CDP height matches the page, use that PNG (`capture-note: fullPage via CDP captureBeyondViewport` optional). Only if CDP fails, use **viewport stitch** (last resort): record `scrollY` per slice, stitch with `--scroll-ys` and `--inner-height` (never `--dpr 1`). Do **not** mark `captured` with a viewport-only PNG when the page scrolls.
    - `element` — pass the stub `selector` in the schema's element-selector argument (currently `ref`) and a short `element` description. Do not combine with `fullPage`. If the element is missing, set `blocked`.
 4. **Copy** the tool's returned file to the stub `image` path, resolved from the artifact's directory. Create parent directories. If the copy fails because the destination is outside the workspace, rerun that one copy outside the sandbox. Confirm the destination is a non-empty PNG before marking the stub captured.
 5. **Update** the fence: `status: captured`, set `captured-file` to that relative path. On a saved viewport fallback, also set `capture-note`. On failure: `status: blocked`, set `blocked-reason` to one line. Keep the other fields.
@@ -89,11 +89,12 @@ Return to the parent:
 - Artifact path
 - Table or list: each `id` → `captured` or `blocked` (with reason)
 - Counts: captured N, blocked M, skipped K
-- Any `capture-note` values (full page unavailable)
+- Any `capture-note` values (for example stitched full page)
 - Remind the user that blocked stubs may need them to finish sign-in in the browser pane, an allowlist change, or a corrected `url`/`ready`/`selector`. A retry after sign-in must include blocked stubs.
 
 ## Quality bar
 
 - Use real URLs and selectors from the stub only.
 - The file at `image` must be the PNG you copied, not a path nested under the tool's temp screenshot directory.
+- For `capture: fullPage`, the saved PNG height must match the page scroll height (see `references/full-page-capture.md`), except when the page does not scroll.
 - If one stub fails, continue with the rest unless the user asked to stop on first failure.
