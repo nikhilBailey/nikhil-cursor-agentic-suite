@@ -1,3 +1,5 @@
+node_modules/
+
 .DS_Store
 __pycache__/
 *.pyc
@@ -18,3 +20,6 @@ mcp.json
 *.local
 .env
 .env.*
+
+applications/request-client/node_modules/
+applications/request-client/dist/

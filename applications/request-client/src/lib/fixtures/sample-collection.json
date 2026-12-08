@@ -1,0 +1,66 @@
+{
+  "info": {
+    "name": "Fixture",
+    "_postman_id": "fixture-collection-id",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "oauth2",
+    "oauth2": [
+      { "key": "grant_type", "value": "client_credentials", "type": "string" },
+      { "key": "clientId", "value": "{{client-id}}", "type": "string" },
+      { "key": "clientSecret", "value": "{{client-secret}}", "type": "string" },
+      { "key": "scope", "value": "openid example", "type": "string" },
+      { "key": "accessTokenUrl", "value": "{{api-host}}/oauth/token", "type": "string" },
+      { "key": "client_authentication", "value": "header", "type": "string" }
+    ]
+  },
+  "variable": [{ "key": "TEST_02", "value": "from-collection", "type": "string" }],
+  "item": [
+    {
+      "name": "Echo",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"name\":\"{{$randomUUID}}\",\"ref\":\"{{TEST_02}}\"}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{api-host}}/echo"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('status ok', function () { pm.response.to.have.status(200); });",
+              "const body = pm.response.json();",
+              "pm.environment.set('last-id', body.id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Bearer override",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [{ "key": "token", "value": "{{access-token}}", "type": "string" }]
+        },
+        "method": "GET",
+        "url": "{{api-host}}/whoami"
+      }
+    },
+    {
+      "name": "No auth",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "url": "{{api-host}}/public"
+      }
+    }
+  ]
+}
