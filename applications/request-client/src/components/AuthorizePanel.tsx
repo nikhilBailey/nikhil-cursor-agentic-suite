@@ -1,11 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 interface Props {
   open: boolean
-  hasOAuth2: boolean
+  hasConfig: boolean
+  configName: string | null
   grantType: 'client_credentials' | 'authorization_code' | null
   tokenPreview: string | null
+  tokenHint: string | null
   authorizing: boolean
+  getTokenLabel?: string | null
+  error: string | null
   onClose: () => void
   onGetToken: () => void
   onClearCookies: () => Promise<void>
@@ -15,10 +19,14 @@ interface Props {
 
 export function AuthorizePanel({
   open,
-  hasOAuth2,
+  hasConfig,
+  configName,
   grantType,
   tokenPreview,
+  tokenHint,
   authorizing,
+  getTokenLabel,
+  error,
   onClose,
   onGetToken,
   onClearCookies,
@@ -28,6 +36,11 @@ export function AuthorizePanel({
   const [clearingCookies, setClearingCookies] = useState(false)
   const [cookiesCleared, setCookiesCleared] = useState(false)
   const [cookieError, setCookieError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setCookiesCleared(false)
+    setCookieError(null)
+  }, [configName, grantType, open])
 
   if (!open) return null
 
@@ -40,25 +53,30 @@ export function AuthorizePanel({
         onClick={(e) => e.stopPropagation()}
       >
         <h2 id="authorize-title">Authorize</h2>
-        {!hasOAuth2 ? (
+        {!hasConfig ? (
           <p className="muted">
-            This collection has no collection-level OAuth 2.0 config. Use per-request
-            bearer tokens or environment variables instead.
+            No saved authorization is selected. Create one on the Authorize tab, then come back
+            here. This button uses that saved configuration.
           </p>
         ) : (
           <>
             <p>
+              Uses {configName}.{' '}
               {grantType === 'authorization_code'
                 ? 'Opens a browser so you can sign in. Clear cookies ends that browser session so the next sign-in can use a different account. The redirect must be a localhost address this app can receive.'
-                : 'Fetches an access token using client credentials from the collection OAuth 2.0 settings and active environment.'}
+                : 'Fetches an access token with client credentials from this configuration and the active environment.'}
             </p>
             {tokenPreview ? (
               <p className="token-preview">
                 Stored token: <code>{tokenPreview.slice(0, 12)}…</code>
               </p>
             ) : (
-              <p className="muted">No collection token stored.</p>
+              <p className="muted">No token stored for this configuration.</p>
             )}
+            {tokenHint ? (
+              <p className={tokenHint.includes('403') ? 'error' : 'muted'}>{tokenHint}</p>
+            ) : null}
+            {error ? <p className="error">{error}</p> : null}
             <div className="authorize-actions">
               <button
                 type="button"
@@ -70,9 +88,11 @@ export function AuthorizePanel({
                   ? grantType === 'authorization_code'
                     ? 'Waiting for sign-in…'
                     : 'Requesting…'
-                  : grantType === 'authorization_code'
-                    ? 'Sign in with browser'
-                    : 'Get New Access Token'}
+                  : getTokenLabel
+                    ? getTokenLabel
+                    : grantType === 'authorization_code'
+                      ? 'Sign in with browser'
+                      : 'Get New Access Token'}
               </button>
               {grantType === 'authorization_code' ? (
                 <button
@@ -106,7 +126,7 @@ export function AuthorizePanel({
           <span>Paste token manually</span>
           <input
             type="password"
-            placeholder="Bearer access token"
+            placeholder="JWT only, or paste Authorization: Bearer …"
             onBlur={(e) => {
               const v = e.target.value.trim()
               if (v) onPasteToken(v)

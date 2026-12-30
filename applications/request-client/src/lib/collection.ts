@@ -172,6 +172,47 @@ function buildBody(
   }
 }
 
+const BEARER_PREFIX = /^Bearer\s+/i
+
+/** Remove a leading Bearer scheme so env/collection tokens stay the raw JWT. */
+export function stripBearerPrefix(value: string): string {
+  return value.trim().replace(BEARER_PREFIX, '')
+}
+
+/** Format a token for the HTTP Authorization header (`Bearer <jwt>`). */
+export function bearerAuthorizationValue(token: string): string | null {
+  const stripped = stripBearerPrefix(token).trim()
+  if (!stripped) return null
+  return `Bearer ${stripped}`
+}
+
+export function authorizationHeaderValue(headers: Record<string, string>): string | undefined {
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === 'authorization')
+  return key ? headers[key] : undefined
+}
+
+/** Normalize Authorization to a single `Bearer <token>` header (skips Basic). */
+export function canonicalizeAuthorizationHeader(headers: Record<string, string>): void {
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === 'authorization')
+  if (!key) return
+  const raw = headers[key]?.trim() ?? ''
+  if (!raw || /^Basic\s+/i.test(raw)) return
+  const normalized = bearerAuthorizationValue(raw)
+  if (!normalized) return
+  if (key !== 'Authorization') delete headers[key]
+  headers.Authorization = normalized
+}
+
+function bearerTokenFromMap(
+  map: Record<string, string>,
+  env: Record<string, string>,
+  collectionVars: Record<string, string>,
+): string {
+  const template =
+    map.token ?? map.access_token ?? map.accessToken ?? map.password ?? ''
+  return substitute(template, env, collectionVars)
+}
+
 function applyAuthHeaders(
   headers: Record<string, string>,
   effectiveAuth: PostmanAuth | undefined,
@@ -179,10 +220,13 @@ function applyAuthHeaders(
   env: Record<string, string>,
   collectionVars: Record<string, string>,
 ): void {
+  const setBearer = (token: string) => {
+    const value = bearerAuthorizationValue(token)
+    if (value) headers.Authorization = value
+  }
+
   if (!effectiveAuth) {
-    if (collectionAccessToken) {
-      headers['Authorization'] = `Bearer ${collectionAccessToken}`
-    }
+    if (collectionAccessToken) setBearer(collectionAccessToken)
     return
   }
 
@@ -191,8 +235,8 @@ function applyAuthHeaders(
       return
     case 'bearer': {
       const map = authKeyValuesToMap(effectiveAuth.bearer)
-      const token = substitute(map.token ?? '', env, collectionVars)
-      if (token) headers['Authorization'] = `Bearer ${token}`
+      const token = bearerTokenFromMap(map, env, collectionVars)
+      setBearer(token)
       return
     }
     case 'basic': {
@@ -204,14 +248,10 @@ function applyAuthHeaders(
       return
     }
     case 'oauth2':
-      if (collectionAccessToken) {
-        headers['Authorization'] = `Bearer ${collectionAccessToken}`
-      }
+      if (collectionAccessToken) setBearer(collectionAccessToken)
       return
     default:
-      if (collectionAccessToken) {
-        headers['Authorization'] = `Bearer ${collectionAccessToken}`
-      }
+      if (collectionAccessToken) setBearer(collectionAccessToken)
   }
 }
 
@@ -244,16 +284,18 @@ export function buildOutgoingRequest(
     env,
     collectionVars,
   )
+  canonicalizeAuthorizationHeader(headers)
 
   const certPath = (env['mtls-cert'] ?? '').trim()
   const keyPath = (env['mtls-key'] ?? '').trim()
+  const mtlsEnabled = request.mtls !== false
 
   return {
     method: (request.method ?? 'GET').toUpperCase(),
     url: buildUrl(request, env, collectionVars),
     headers,
     body: body && body.length > 0 ? body : null,
-    ...(certPath && keyPath
+    ...(certPath && keyPath && mtlsEnabled
       ? { clientCert: { certPath, keyPath } }
       : {}),
   }

@@ -3,6 +3,8 @@ import type { PostmanItem } from '../lib/types'
 interface Props {
   items: PostmanItem[]
   selectedId: string | null
+  folderOpen: Record<string, boolean>
+  onFolderOpenChange: (folderId: string, open: boolean) => void
   onSelectRequest: (id: string) => void
   idForPath: (path: string[]) => string
 }
@@ -11,12 +13,16 @@ function TreeNode({
   item,
   path,
   selectedId,
+  folderOpen,
+  onFolderOpenChange,
   onSelectRequest,
   idForPath,
 }: {
   item: PostmanItem
   path: string[]
   selectedId: string | null
+  folderOpen: Record<string, boolean>
+  onFolderOpenChange: (folderId: string, open: boolean) => void
   onSelectRequest: (id: string) => void
   idForPath: (path: string[]) => string
 }) {
@@ -36,7 +42,13 @@ function TreeNode({
           {item.name}
         </button>
       ) : (
-        <details className="tree-folder" open>
+        <details
+          className="tree-folder"
+          open={folderOpen[id] ?? true}
+          onToggle={(event) => {
+            onFolderOpenChange(id, event.currentTarget.open)
+          }}
+        >
           <summary>{item.name}</summary>
           <div className="tree-children">
             {(item.item ?? []).map((child) => (
@@ -45,6 +57,8 @@ function TreeNode({
                 item={child}
                 path={fullPath}
                 selectedId={selectedId}
+                folderOpen={folderOpen}
+                onFolderOpenChange={onFolderOpenChange}
                 onSelectRequest={onSelectRequest}
                 idForPath={idForPath}
               />
@@ -59,6 +73,8 @@ function TreeNode({
 export function CollectionTree({
   items,
   selectedId,
+  folderOpen,
+  onFolderOpenChange,
   onSelectRequest,
   idForPath,
 }: Props) {
@@ -70,6 +86,8 @@ export function CollectionTree({
           item={item}
           path={[]}
           selectedId={selectedId}
+          folderOpen={folderOpen}
+          onFolderOpenChange={onFolderOpenChange}
           onSelectRequest={onSelectRequest}
           idForPath={idForPath}
         />

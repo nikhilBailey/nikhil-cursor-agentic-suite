@@ -1,4 +1,10 @@
+import type { AuthorizationFields } from './authorization'
 import type { PostmanCollectionFile } from './types'
+
+export interface SuiteAuthorizationPayload extends AuthorizationFields {
+  id: string
+  sourceFile: string
+}
 
 export interface SuiteCollectionPayload {
   id: string
@@ -28,6 +34,16 @@ export interface SuiteTestUserFolder {
   users: SuiteTestUser[]
 }
 
+export interface SuiteGroupPayload {
+  id: string
+  name: string
+  collections: string[]
+  environments: string[]
+  testUserFolders: string[]
+  authorizations?: string[]
+  collectionAuthorizations?: Record<string, string>
+}
+
 export interface SuiteStatePayload {
   suitePath: string | null
   layout: 'source' | 'legacy' | null
@@ -36,6 +52,8 @@ export interface SuiteStatePayload {
   collections: SuiteCollectionPayload[]
   environments: SuiteEnvironmentPayload[]
   testUsers: SuiteTestUserFolder[]
+  authorizations: SuiteAuthorizationPayload[]
+  groups: SuiteGroupPayload[]
 }
 
 export async function fetchSuiteState(): Promise<SuiteStatePayload> {
@@ -88,6 +106,42 @@ export async function persistRequestToDisk(
   return (await res.json()) as SuiteStatePayload
 }
 
+async function readSuiteError(res: Response, fallback: string): Promise<never> {
+  const text = await res.text()
+  try {
+    const payload = JSON.parse(text) as { error?: string }
+    throw new Error(payload.error || text || fallback)
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error(text || fallback)
+    throw error
+  }
+}
+
+export async function createAuthorization(
+  fields: AuthorizationFields,
+): Promise<SuiteStatePayload> {
+  const res = await fetch('/api/suite/authorization', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(fields),
+  })
+  if (!res.ok) await readSuiteError(res, 'Could not save authorization.')
+  return (await res.json()) as SuiteStatePayload
+}
+
+export async function updateAuthorization(
+  sourceFile: string,
+  fields: AuthorizationFields,
+): Promise<SuiteStatePayload> {
+  const res = await fetch('/api/suite/authorization', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sourceFile, ...fields }),
+  })
+  if (!res.ok) await readSuiteError(res, 'Could not save authorization.')
+  return (await res.json()) as SuiteStatePayload
+}
+
 export async function persistEnvironmentToDisk(
   sourceFile: string,
   variables: Record<string, string>,
@@ -98,7 +152,14 @@ export async function persistEnvironmentToDisk(
     body: JSON.stringify({ sourceFile, variables }),
   })
   if (!res.ok) {
-    throw new Error(await res.text())
+    const text = await res.text()
+    try {
+      const payload = JSON.parse(text) as { error?: string }
+      throw new Error(payload.error || text)
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error(text || 'Could not save environment.')
+      throw error
+    }
   }
   return (await res.json()) as SuiteStatePayload
 }

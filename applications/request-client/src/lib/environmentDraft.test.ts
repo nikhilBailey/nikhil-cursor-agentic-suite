@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isEnvironmentDraftDirty } from './environmentDraft'
+import { environmentVariableKeyError, isEnvironmentDraftDirty } from './environmentDraft'
 
 describe('isEnvironmentDraftDirty', () => {
   const saved = { host: 'http://localhost', token: 'abc' }
@@ -19,5 +19,21 @@ describe('isEnvironmentDraftDirty', () => {
   it('is dirty when a key is added or removed', () => {
     expect(isEnvironmentDraftDirty(saved, { host: 'http://localhost' })).toBe(true)
     expect(isEnvironmentDraftDirty(saved, { ...saved, extra: '1' })).toBe(true)
+  })
+})
+
+describe('environmentVariableKeyError', () => {
+  it('requires a non-empty trimmed name', () => {
+    expect(environmentVariableKeyError('', ['host'])).toBe('Enter a variable name.')
+    expect(environmentVariableKeyError('   ', ['host'])).toBe('Enter a variable name.')
+  })
+
+  it('rejects duplicate keys', () => {
+    expect(environmentVariableKeyError('host', ['host', 'token'])).toBe('“host” already exists.')
+  })
+
+  it('accepts a new name', () => {
+    expect(environmentVariableKeyError('api-host', ['host'])).toBeNull()
+    expect(environmentVariableKeyError('  api-host  ', ['host'])).toBeNull()
   })
 })

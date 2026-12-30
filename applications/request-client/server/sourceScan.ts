@@ -2,6 +2,16 @@ import type { Dirent } from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
+import {
+  authorizationIdForSource,
+  authorizationSecretPath,
+  authorizationSourceSlug,
+  authorizationYamlPath,
+  isAuthorizationGrant,
+  isClientAuthentication,
+  normalizedAuthorizationFields,
+  type AuthorizationFields,
+} from '../src/lib/authorization.ts'
 import type {
   PostmanAuth,
   PostmanCollectionFile,
@@ -25,6 +35,31 @@ export interface SourceTestUserFolder {
   users: SourceTestUser[]
 }
 
+export interface SuiteGroupEntry {
+  id: string
+  name: string
+  collections: string[]
+  environments: string[]
+  testUserFolders: string[]
+  authorizations: string[]
+  collectionAuthorizations: Record<string, string>
+}
+
+export interface SourceAuthorization {
+  id: string
+  name: string
+  grant: AuthorizationFields['grant']
+  tokenUrl: string
+  clientId: string
+  clientSecret: string
+  scope: string
+  clientAuthentication: AuthorizationFields['clientAuthentication']
+  authorizeUrl: string
+  redirectUri: string
+  tokenEnvKey: string
+  sourceFile: string
+}
+
 export interface SourceScanResult {
   collections: Array<{
     id: string
@@ -40,6 +75,8 @@ export interface SourceScanResult {
     mtimeMs: number
   }>
   testUsers: SourceTestUserFolder[]
+  authorizations: SourceAuthorization[]
+  groups: SuiteGroupEntry[]
   warnings: string[]
 }
 
@@ -135,6 +172,7 @@ async function loadRequestYaml(filePath: string): Promise<OrderedItem> {
     scripts?: YamlScript[]
     description?: string
     order?: number
+    mtls?: boolean
   }>(filePath)
 
   return {
@@ -146,6 +184,7 @@ async function loadRequestYaml(filePath: string): Promise<OrderedItem> {
       url: doc.url,
       auth: credentialsToPostmanAuth(doc.auth),
       body: bodyFromYaml(doc.body),
+      ...(doc.mtls === false ? { mtls: false } : {}),
     },
     event: scriptsToEvents(doc.scripts),
     _order: doc.order ?? 0,
@@ -256,11 +295,80 @@ export function isSourceLayout(root: string): Promise<boolean> {
   ]).then(([a, b]) => a && b)
 }
 
+function normalizeGroupEntry(raw: unknown, index: number): SuiteGroupEntry | null {
+  if (!raw || typeof raw !== 'object') return null
+  const entry = raw as Record<string, unknown>
+  const id =
+    typeof entry.id === 'string' && entry.id.trim()
+      ? entry.id.trim()
+      : `group-${index + 1}`
+  const name =
+    typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : id
+  const list = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string' && item.length > 0)
+      : []
+  const collectionAuthorizations: Record<string, string> = {}
+  if (entry.collectionAuthorizations && typeof entry.collectionAuthorizations === 'object') {
+    for (const [key, value] of Object.entries(
+      entry.collectionAuthorizations as Record<string, unknown>,
+    )) {
+      if (typeof key === 'string' && key.length > 0 && typeof value === 'string' && value.length > 0) {
+        collectionAuthorizations[key] = value
+      }
+    }
+  }
+  return {
+    id,
+    name,
+    collections: list(entry.collections),
+    environments: list(entry.environments),
+    testUserFolders: list(entry.testUserFolders),
+    authorizations: list(entry.authorizations),
+    collectionAuthorizations,
+  }
+}
+
+export async function loadSuiteGroups(
+  root: string,
+): Promise<{ groups: SuiteGroupEntry[]; warnings: string[] }> {
+  const file = path.join(root, 'suite.groups.yaml')
+  const warnings: string[] = []
+  try {
+    const doc = await readYamlFile<{ groups?: unknown[] }>(file)
+    const groups: SuiteGroupEntry[] = []
+    for (const [index, raw] of (doc.groups ?? []).entries()) {
+      const entry = normalizeGroupEntry(raw, index)
+      if (!entry) {
+        warnings.push(`suite.groups.yaml: group ${index + 1} is invalid`)
+        continue
+      }
+      groups.push(entry)
+    }
+    const ids = new Set<string>()
+    for (const group of groups) {
+      if (ids.has(group.id)) {
+        warnings.push(`suite.groups.yaml: duplicate group id ${group.id}`)
+      }
+      ids.add(group.id)
+    }
+    return { groups, warnings }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return { groups: [], warnings }
+    warnings.push(
+      `suite.groups.yaml: ${e instanceof Error ? e.message : String(e)}`,
+    )
+    return { groups: [], warnings }
+  }
+}
+
 export async function scanSourceLayout(root: string): Promise<SourceScanResult> {
   const warnings: string[] = []
   const collections: SourceScanResult['collections'] = []
   const environments: SourceScanResult['environments'] = []
   const testUsers = await scanTestUsers(root, warnings)
+  const authorizations = await scanAuthorizations(root, warnings)
   const loadedEnvironments: Array<{
     docId?: string
     name: string
@@ -341,7 +449,185 @@ export async function scanSourceLayout(root: string): Promise<SourceScanResult> 
 
   collections.sort((a, b) => a.name.localeCompare(b.name))
   environments.sort((a, b) => a.name.localeCompare(b.name))
-  return { collections, environments, testUsers, warnings }
+
+  const { groups, warnings: groupWarnings } = await loadSuiteGroups(root)
+  warnings.push(...groupWarnings)
+
+  return { collections, environments, testUsers, authorizations, groups, warnings }
+}
+
+async function readClientSecret(root: string, sourceFile: string): Promise<string> {
+  const full = resolveAuthorizationPath(
+    root,
+    authorizationSecretPath(sourceFile),
+    'sensitive/authorizations',
+  )
+  try {
+    const text = await fsp.readFile(full, 'utf8')
+    return text.replace(/\r?\n$/, '')
+  } catch {
+    return ''
+  }
+}
+
+async function scanAuthorizations(
+  root: string,
+  warnings: string[],
+): Promise<SourceAuthorization[]> {
+  const dir = path.join(root, 'authorizations')
+  let files: string[]
+  try {
+    files = await fsp.readdir(dir)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return []
+    warnings.push(`authorizations: ${error instanceof Error ? error.message : String(error)}`)
+    return []
+  }
+
+  const authorizations: SourceAuthorization[] = []
+  for (const file of files) {
+    if (!file.endsWith('.authorization.yaml')) continue
+    const rel = path.posix.join('authorizations', file)
+    try {
+      authorizationSourceSlug(rel)
+      const doc = await readYamlFile<Record<string, unknown>>(path.join(dir, file))
+      const name = typeof doc.name === 'string' ? doc.name.trim() : ''
+      const grant = typeof doc.grant === 'string' ? doc.grant : ''
+      if (!name || !isAuthorizationGrant(grant)) {
+        warnings.push(`${rel}: name and grant are required`)
+        continue
+      }
+      const clientAuthentication =
+        typeof doc.clientAuthentication === 'string' &&
+        isClientAuthentication(doc.clientAuthentication)
+          ? doc.clientAuthentication
+          : 'header'
+      if (
+        typeof doc.clientAuthentication === 'string' &&
+        doc.clientAuthentication !== '' &&
+        !isClientAuthentication(doc.clientAuthentication)
+      ) {
+        warnings.push(`${rel}: clientAuthentication must be header or body`)
+      }
+      const text = (key: string): string => {
+        const value = doc[key]
+        return typeof value === 'string' ? value : ''
+      }
+      authorizations.push({
+        id: authorizationIdForSource(rel),
+        name,
+        grant,
+        tokenUrl: text('tokenUrl'),
+        clientId: text('clientId'),
+        clientSecret: await readClientSecret(root, rel),
+        scope: text('scope'),
+        clientAuthentication,
+        authorizeUrl: text('authorizeUrl'),
+        redirectUri: text('redirectUri'),
+        tokenEnvKey: text('tokenEnvKey'),
+        sourceFile: rel,
+      })
+    } catch (error) {
+      warnings.push(`${rel}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  authorizations.sort((a, b) => a.name.localeCompare(b.name) || a.sourceFile.localeCompare(b.sourceFile))
+  return authorizations
+}
+
+function resolveAuthorizationPath(root: string, relative: string, folder: string): string {
+  const normalized = relative.replaceAll('\\', '/')
+  if (!normalized.startsWith(`${folder}/`) || normalized.includes('..')) {
+    throw new Error(`Authorization file is not in ${folder}.`)
+  }
+  const base = path.resolve(root, folder)
+  const full = path.resolve(root, normalized)
+  if (full !== base && !full.startsWith(`${base}${path.sep}`)) {
+    throw new Error(`Authorization file is not in ${folder}.`)
+  }
+  return full
+}
+
+function authorizationDocument(fields: AuthorizationFields): Record<string, string> {
+  const normalized = normalizedAuthorizationFields(fields)
+  return {
+    $kind: 'authorization',
+    name: normalized.name,
+    grant: normalized.grant,
+    tokenUrl: normalized.tokenUrl,
+    clientId: normalized.clientId,
+    scope: normalized.scope,
+    clientAuthentication: normalized.clientAuthentication,
+    authorizeUrl: normalized.authorizeUrl,
+    redirectUri: normalized.redirectUri,
+    ...(normalized.tokenEnvKey ? { tokenEnvKey: normalized.tokenEnvKey } : {}),
+  }
+}
+
+async function writeClientSecret(
+  root: string,
+  sourceFile: string,
+  clientSecret: string,
+): Promise<void> {
+  const relative = authorizationSecretPath(sourceFile)
+  const full = resolveAuthorizationPath(root, relative, 'sensitive/authorizations')
+  if (!clientSecret) {
+    await fsp.rm(full, { force: true })
+    return
+  }
+  await fsp.mkdir(path.dirname(full), { recursive: true })
+  await fsp.writeFile(full, `${clientSecret}\n`, 'utf8')
+}
+
+export async function createAuthorizationFile(
+  root: string,
+  fields: AuthorizationFields,
+): Promise<string> {
+  const normalized = normalizedAuthorizationFields(fields)
+  if (!normalized.name) throw new Error('Name is required.')
+  if (!isAuthorizationGrant(normalized.grant)) throw new Error('Grant is required.')
+  const sourceFile = authorizationYamlPath(normalized.name)
+  const full = resolveAuthorizationPath(root, sourceFile, 'authorizations')
+  try {
+    await fsp.stat(full)
+    let existingName = normalized.name
+    try {
+      const doc = await readYamlFile<Record<string, unknown>>(full)
+      if (typeof doc.name === 'string' && doc.name.trim()) {
+        existingName = doc.name.trim()
+      }
+    } catch {
+      // use the requested name in the error
+    }
+    throw new Error(
+      `An authorization named ${existingName} already exists. Select it on the Authorize tab instead of creating another.`,
+    )
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  await fsp.mkdir(path.dirname(full), { recursive: true })
+  const out = stringifyYaml(authorizationDocument(normalized), { lineWidth: 0 })
+  await fsp.writeFile(full, out.endsWith('\n') ? out : `${out}\n`, 'utf8')
+  await writeClientSecret(root, sourceFile, normalized.clientSecret)
+  return sourceFile
+}
+
+export async function updateAuthorizationFile(
+  root: string,
+  sourceFile: string,
+  fields: AuthorizationFields,
+): Promise<void> {
+  authorizationSourceSlug(sourceFile)
+  const normalized = normalizedAuthorizationFields(fields)
+  if (!normalized.name) throw new Error('Name is required.')
+  if (!isAuthorizationGrant(normalized.grant)) throw new Error('Grant is required.')
+  const full = resolveAuthorizationPath(root, sourceFile, 'authorizations')
+  await fsp.access(full)
+  const out = stringifyYaml(authorizationDocument(normalized), { lineWidth: 0 })
+  await fsp.writeFile(full, out.endsWith('\n') ? out : `${out}\n`, 'utf8')
+  await writeClientSecret(root, sourceFile, normalized.clientSecret)
 }
 
 async function scanTestUsers(
@@ -575,7 +861,7 @@ export async function writeEnvironmentVariables(
     $kind?: string
     name: string
     id?: string
-    values: Array<{
+    values?: Array<{
       key: string
       value: string
       enabled?: boolean
@@ -584,23 +870,39 @@ export async function writeEnvironmentVariables(
     }>
   }>(full)
 
-  const byKey = new Map(doc.values.map((v) => [v.key, v]))
-  for (const [key, value] of Object.entries(variables)) {
+  const values = doc.values ?? []
+  const byKey = new Map<string, (typeof values)[number]>()
+  const deduped: typeof values = []
+  for (const entry of values) {
+    const prior = byKey.get(entry.key)
+    if (prior) {
+      const index = deduped.indexOf(prior)
+      if (index >= 0) deduped.splice(index, 1)
+    }
+    byKey.set(entry.key, entry)
+    deduped.push(entry)
+  }
+  doc.values = deduped
+
+  for (const [key, rawValue] of Object.entries(variables)) {
+    const value = rawValue ?? ''
     const existing = byKey.get(key)
     if (existing) {
       existing.value = value
       if (existing.enabled === undefined) existing.enabled = true
     } else {
       const secret = /(secret|token|password)/i.test(key)
-      doc.values.push({
+      const created = {
         key,
         value,
         enabled: true,
         ...(secret ? { secret: true } : {}),
-      })
+      }
+      doc.values.push(created)
+      byKey.set(key, created)
     }
   }
 
-  const out = stringifyYaml(doc, { lineWidth: 0 })
+  const out = stringifyYaml(doc, { lineWidth: 0, defaultStringType: 'QUOTE_DOUBLE' })
   await fsp.writeFile(full, out.endsWith('\n') ? out : `${out}\n`, 'utf8')
 }

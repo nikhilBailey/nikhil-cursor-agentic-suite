@@ -2,7 +2,10 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { blankAuthorizationFields } from '../src/lib/authorization.ts'
 import {
+  createAuthorizationFile,
+  updateAuthorizationFile,
   updateTestUserNotes,
   writeEnvironmentVariables,
   writeRequest,
@@ -294,8 +297,88 @@ describe('scanSuiteDirectory', () => {
     const text = await fsp.readFile(path.join(tmpDir, 'environments', 'Local.environment.yaml'), 'utf8')
     expect(text).toContain('http://127.0.0.1')
 
+    const jwt =
+      'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxYWY1YTdhNi01MDBiLTQ1ZTMtYjViYi03Y2NiZWVlMWM3MDYifQ.sig'
+    await writeEnvironmentVariables(tmpDir, 'environments/Local.environment.yaml', {
+      'access-token': jwt,
+    })
+    const patched = await fsp.readFile(
+      path.join(tmpDir, 'environments', 'Local.environment.yaml'),
+      'utf8',
+    )
+    const { parse } = await import('yaml')
+    const doc = parse(patched) as { values: Array<{ key: string; value: string }> }
+    expect(doc.values.find((v) => v.key === 'access-token')?.value).toBe(jwt)
+
     await expect(
       writeEnvironmentVariables(tmpDir, '../secrets.environment.yaml', { host: 'x' }),
     ).rejects.toThrow(/environments/)
+  })
+
+  it('stores authorization secrets beside the yaml and can switch grants', async () => {
+    await fsp.mkdir(path.join(tmpDir, 'collections'))
+    await fsp.mkdir(path.join(tmpDir, 'environments'))
+    const sourceFile = await createAuthorizationFile(tmpDir, {
+      ...blankAuthorizationFields(),
+      name: 'App QA',
+      grant: 'client_credentials',
+      tokenUrl: '{{auth-host}}/oauth/token',
+      clientId: 'pasted-id',
+      clientSecret: 'pasted-secret',
+      scope: 'openid',
+    })
+
+    const yaml = await fsp.readFile(path.join(tmpDir, sourceFile), 'utf8')
+    const secret = await fsp.readFile(
+      path.join(tmpDir, 'sensitive', 'authorizations', 'app-qa.client-secret'),
+      'utf8',
+    )
+    expect(yaml).not.toContain('pasted-secret')
+    expect(yaml).toContain('grant: client_credentials')
+    expect(secret).toBe('pasted-secret\n')
+
+    await fsp.writeFile(path.join(tmpDir, sourceFile), `${yaml}clientSecret: from-yaml\n`)
+    const loaded = await scanSuiteDirectory(tmpDir)
+    expect(loaded.authorizations[0]?.clientSecret).toBe('pasted-secret')
+
+    await updateAuthorizationFile(tmpDir, sourceFile, {
+      ...blankAuthorizationFields(),
+      name: 'App QA browser',
+      grant: 'authorization_code',
+      tokenUrl: 'https://auth.example.com/oauth/token',
+      authorizeUrl: 'https://auth.example.com/oauth/authorize',
+      redirectUri: 'http://127.0.0.1:8182/callback',
+      clientId: 'pasted-id',
+      clientSecret: '',
+    })
+
+    const result = await scanSuiteDirectory(tmpDir)
+    expect(result.authorizations).toEqual([
+      expect.objectContaining({
+        id: 'authorization:app-qa',
+        name: 'App QA browser',
+        grant: 'authorization_code',
+        clientSecret: '',
+        sourceFile,
+      }),
+    ])
+    await expect(
+      fsp.stat(path.join(tmpDir, 'sensitive', 'authorizations', 'app-qa.client-secret')),
+    ).rejects.toThrow()
+
+    await expect(
+      updateAuthorizationFile(tmpDir, '../authorizations/app-qa.authorization.yaml', {
+        ...blankAuthorizationFields(),
+        name: 'Nope',
+        grant: 'client_credentials',
+      }),
+    ).rejects.toThrow(/authorizations/)
+    await expect(
+      createAuthorizationFile(tmpDir, {
+        ...blankAuthorizationFields(),
+        name: 'App QA',
+        grant: 'client_credentials',
+      }),
+    ).rejects.toThrow(/already exists/)
   })
 })

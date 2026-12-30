@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Connect } from 'vite'
+import type { AuthorizationFields } from '../src/lib/authorization.ts'
 import type {
   PostmanCollectionFile,
   PostmanEnvironmentFile,
@@ -11,14 +12,18 @@ import type {
 import {
   isSourceLayout,
   scanSourceLayout,
+  createAuthorizationFile,
   writeEnvironmentVariables,
   writeRequest,
+  updateAuthorizationFile,
   updateTestUserNotes,
   writeTestUser,
   type RequestWritePayload,
   type NewTestUser,
+  type SourceAuthorization,
   type SourceScanResult,
   type SourceTestUserFolder,
+  type SuiteGroupEntry,
 } from './sourceScan.ts'
 
 function collectionIdFromFile(
@@ -64,6 +69,8 @@ export interface SuiteState {
   collections: SuiteCollectionEntry[]
   environments: SuiteEnvironmentEntry[]
   testUsers: SourceTestUserFolder[]
+  authorizations: SourceAuthorization[]
+  groups: SuiteGroupEntry[]
 }
 
 const CONFIG_DIR = path.join(process.cwd(), '.request-client')
@@ -78,6 +85,8 @@ let state: SuiteState = {
   collections: [],
   environments: [],
   testUsers: [],
+  authorizations: [],
+  groups: [],
 }
 
 let writeInProgress = false
@@ -128,12 +137,16 @@ function mergeScan(
   collections: SuiteCollectionEntry[]
   environments: SuiteEnvironmentEntry[]
   testUsers: SourceTestUserFolder[]
+  authorizations: SourceAuthorization[]
+  groups: SuiteGroupEntry[]
   warnings: string[]
 } {
   return {
     collections: scanned.collections,
     environments: scanned.environments,
     testUsers: scanned.testUsers,
+    authorizations: scanned.authorizations,
+    groups: scanned.groups,
     warnings: scanned.warnings,
   }
 }
@@ -144,6 +157,8 @@ export async function scanSuiteDirectory(
   collections: SuiteCollectionEntry[]
   environments: SuiteEnvironmentEntry[]
   testUsers: SourceTestUserFolder[]
+  authorizations: SourceAuthorization[]
+  groups: SuiteGroupEntry[]
   warnings: string[]
   layout: 'source' | 'legacy'
 }> {
@@ -223,7 +238,15 @@ export async function scanSuiteDirectory(
 
   collections.sort((a, b) => a.name.localeCompare(b.name))
   environments.sort((a, b) => a.name.localeCompare(b.name))
-  return { collections, environments, testUsers: [], warnings, layout: 'legacy' }
+  return {
+    collections,
+    environments,
+    testUsers: [],
+    authorizations: [],
+    groups: [],
+    warnings,
+    layout: 'legacy',
+  }
 }
 
 async function refreshFromDisk(): Promise<void> {
@@ -236,6 +259,8 @@ async function refreshFromDisk(): Promise<void> {
       collections: [],
       environments: [],
       testUsers: [],
+      authorizations: [],
+      groups: [],
     }
     return
   }
@@ -253,6 +278,8 @@ async function refreshFromDisk(): Promise<void> {
       collections: scanned.collections,
       environments: scanned.environments,
       testUsers: scanned.testUsers,
+      authorizations: scanned.authorizations,
+      groups: scanned.groups,
     }
   } catch (e) {
     state = {
@@ -262,6 +289,8 @@ async function refreshFromDisk(): Promise<void> {
       collections: [],
       environments: [],
       testUsers: [],
+      authorizations: [],
+      groups: [],
     }
   }
 }
@@ -332,8 +361,41 @@ export async function initSuiteFromConfig(): Promise<void> {
       collections: [],
       environments: [],
       testUsers: [],
+      authorizations: [],
+      groups: [],
     }
   }
+}
+
+export async function createAuthorization(fields: AuthorizationFields): Promise<SuiteState> {
+  if (!state.suitePath || state.layout !== 'source') {
+    throw new Error('Saving an authorization requires a source layout suite path')
+  }
+  writeInProgress = true
+  try {
+    await createAuthorizationFile(state.suitePath, fields)
+    await refreshFromDisk()
+  } finally {
+    writeInProgress = false
+  }
+  return getSuiteState()
+}
+
+export async function saveAuthorization(
+  sourceFile: string,
+  fields: AuthorizationFields,
+): Promise<SuiteState> {
+  if (!state.suitePath || state.layout !== 'source') {
+    throw new Error('Saving an authorization requires a source layout suite path')
+  }
+  writeInProgress = true
+  try {
+    await updateAuthorizationFile(state.suitePath, sourceFile, fields)
+    await refreshFromDisk()
+  } finally {
+    writeInProgress = false
+  }
+  return getSuiteState()
 }
 
 export async function createTestUser(input: NewTestUser): Promise<SuiteState> {
@@ -463,6 +525,30 @@ export function createSuiteMiddleware(): Connect.NextHandleFunction {
             return
           }
           const next = await saveTestUserNotes(body.sourceFile, body.notes)
+          sendJson(res, 200, next)
+          return
+        }
+
+        if (req.method === 'POST' && req.url === '/api/suite/authorization') {
+          const raw = await readBody(req)
+          const body = JSON.parse(raw) as AuthorizationFields
+          if (!body.name || !body.grant) {
+            sendJson(res, 400, { error: 'name and grant are required' })
+            return
+          }
+          const next = await createAuthorization(body)
+          sendJson(res, 200, next)
+          return
+        }
+
+        if (req.method === 'PUT' && req.url === '/api/suite/authorization') {
+          const raw = await readBody(req)
+          const body = JSON.parse(raw) as AuthorizationFields & { sourceFile?: string }
+          if (!body.sourceFile || !body.name || !body.grant) {
+            sendJson(res, 400, { error: 'sourceFile, name, and grant are required' })
+            return
+          }
+          const next = await saveAuthorization(body.sourceFile, body)
           sendJson(res, 200, next)
           return
         }

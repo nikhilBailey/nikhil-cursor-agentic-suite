@@ -1,5 +1,6 @@
+import { VariableField } from './VariableField'
 import type { RequestDraftFields } from '../lib/requestDraft'
-import { headersForSend, parseHeaderText } from '../lib/requestEdit'
+import { outgoingFromEditor } from '../lib/requestEdit'
 import type { OutgoingRequest } from '../lib/types'
 
 interface Props {
@@ -8,6 +9,10 @@ interface Props {
   sending: boolean
   disabled?: boolean
   headerError: string | null
+  env: Record<string, string>
+  collectionVars: Record<string, string>
+  /** Fill `{{var}}` from the active environment before the request leaves the client. */
+  substituteTemplate: (value: string) => string
   onChange: (fields: RequestDraftFields) => void
   onSend: (request: OutgoingRequest) => void
   onHeaderError: (message: string | null) => void
@@ -21,6 +26,9 @@ export function RequestPanel({
   sending,
   disabled = false,
   headerError,
+  env,
+  collectionVars,
+  substituteTemplate,
   onChange,
   onSend,
   onHeaderError,
@@ -50,14 +58,13 @@ export function RequestPanel({
             </option>
           ))}
         </select>
-        <input
-          type="text"
-          className="request-url-input"
-          aria-label="Request URL"
-          spellCheck={false}
+        <VariableField
+          ariaLabel="Request URL"
           value={fields.url}
           disabled={disabled}
-          onChange={(event) => edit({ url: event.target.value })}
+          env={env}
+          collectionVars={collectionVars}
+          onChange={(url) => edit({ url })}
         />
         {resolved?.clientCert ? <span className="muted">mTLS</span> : null}
         <button
@@ -67,14 +74,7 @@ export function RequestPanel({
           onClick={() => {
             if (!resolved) return
             try {
-              onSend({
-                ...resolved,
-                headers: headersForSend(
-                  resolved.headers,
-                  parseHeaderText(fields.headersText),
-                ),
-                body: fields.body.length > 0 ? fields.body : null,
-              })
+              onSend(outgoingFromEditor(resolved, fields, substituteTemplate))
             } catch (error) {
               onHeaderError(error instanceof Error ? error.message : 'Could not read headers.')
             }
@@ -85,27 +85,31 @@ export function RequestPanel({
       </div>
       <section>
         <h3>Headers</h3>
-        <textarea
+        <VariableField
+          multiline
           className="request-editor"
-          aria-label="Request headers"
-          spellCheck={false}
+          ariaLabel="Request headers"
+          placeholder="Name: value"
           disabled={disabled}
           value={fields.headersText}
-          placeholder="Name: value"
-          onChange={(event) => edit({ headersText: event.target.value })}
+          env={env}
+          collectionVars={collectionVars}
+          onChange={(headersText) => edit({ headersText })}
         />
         {headerError && <p className="error">{headerError}</p>}
       </section>
       <section>
         <h3>Body</h3>
-        <textarea
+        <VariableField
+          multiline
           className="request-editor request-body-editor"
-          aria-label="Request body"
-          spellCheck={false}
+          ariaLabel="Request body"
+          placeholder="(empty)"
           disabled={disabled}
           value={fields.body}
-          placeholder="(empty)"
-          onChange={(event) => edit({ body: event.target.value })}
+          env={env}
+          collectionVars={collectionVars}
+          onChange={(body) => edit({ body })}
         />
       </section>
     </div>

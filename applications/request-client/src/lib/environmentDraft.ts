@@ -1,3 +1,9 @@
+const SECRET_KEY_RE = /(secret|token|password|client-secret)/i
+
+export function isSecretEnvironmentKey(key: string): boolean {
+  return SECRET_KEY_RE.test(key)
+}
+
 export function environmentRecordsEqual(
   saved: Record<string, string>,
   draft: Record<string, string>,
@@ -13,4 +19,15 @@ export function isEnvironmentDraftDirty(
   draft: Record<string, string> | null,
 ): boolean {
   return draft !== null && !environmentRecordsEqual(saved, draft)
+}
+
+/** User-visible error when naming a new environment variable, or null if valid. */
+export function environmentVariableKeyError(
+  key: string,
+  existingKeys: string[],
+): string | null {
+  const trimmed = key.trim()
+  if (!trimmed) return 'Enter a variable name.'
+  if (existingKeys.includes(trimmed)) return `“${trimmed}” already exists.`
+  return null
 }

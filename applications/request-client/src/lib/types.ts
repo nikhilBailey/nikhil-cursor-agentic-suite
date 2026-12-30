@@ -41,6 +41,8 @@ export interface PostmanRequest {
   url?: string | PostmanUrl
   auth?: PostmanAuth
   description?: string
+  /** When false, do not present the environment mTLS client certificate on this request. */
+  mtls?: boolean
 }
 
 export interface PostmanEvent {
@@ -119,4 +121,16 @@ export interface ProxyResponse {
 export interface ScriptRunResult {
   tests: Array<{ name: string; passed: boolean; error?: string }>
   envPatches: Record<string, string>
+}
+
+/** Snapshot of one Send action. */
+export interface SentRequestRecord {
+  sentAt: number
+  requestName: string
+  collectionName: string
+  environmentName: string
+  outgoing: OutgoingRequest
+  response: ProxyResponse | null
+  sendError: string | null
+  scriptResult: ScriptRunResult | null
 }
