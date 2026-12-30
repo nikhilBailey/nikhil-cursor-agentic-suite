@@ -64,7 +64,7 @@ Search for skills that describe how to **run** tests (not audit or analyze them)
 
 Read matching `SKILL.md` files. Follow their cwd, runner, env prefix, permission, and timeout rules exactly.
 
-**Skip** these skills (audit/report, not runners): `pre-commit-review`, `test-scrutinizer`, `allure-report-analyzer`, `relevant-tests-selector`, `comment-investigator`, `jira-investigator`, PR/Jira markdown generators.
+**Skip** these skills (audit/report, not runners): `pre-commit-review`, `test-condensing-auditor`, `test-scrutinizer`, `allure-report-analyzer`, `relevant-tests-selector`, `comment-investigator`, `jira-investigator`, PR/Jira markdown generators.
 
 ### 2. Testing READMEs
 

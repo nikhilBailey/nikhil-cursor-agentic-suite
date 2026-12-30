@@ -1,8 +1,9 @@
 ---
 name: pre-commit-review
 description: >-
-  Pre-commit review gate that runs diff-scope-auditor, then test-scrutinizer
-  plus the test suite, then Bugbot, applies in-scope fixes, and loops with
+  Pre-commit review gate that runs diff-scope-auditor, then
+  test-condensing-auditor and test-scrutinizer plus the test suite, then
+  Bugbot, applies in-scope fixes, and loops with
   hard caps until the gates pass or human intervention is required. After
   gates are green, runs relevant-tests-selector as a post-gate automation/
   regression sanity check. Always ends with a one-line suggested commit
@@ -19,8 +20,8 @@ Run this gate **before** creating a commit (or before a PR when the user asks fo
 ## Budget (hard)
 
 - Max **2 full cycles** (auditor → fix → Bugbot → fix → …)
-- Max **4** total subagent runs (**auditor + Bugbot combined**). Test-scrutinizer shards and relevant-tests-selector do **not** count against this 4.
-- Test-scrutinizer + test suite run **once**, on the first pass only (after the first auditor, before the first Bugbot)
+- Max **4** total subagent runs (**auditor + Bugbot combined**). Test-condensing-auditor, test-scrutinizer shards, and relevant-tests-selector do **not** count against this 4.
+- Test-condensing-auditor, test-scrutinizer, and the test suite run **once**, on the first pass only (after the first auditor, before the first Bugbot)
 - Relevant-tests-selector runs **once**, after the loop is green (not inside the auditor/Bugbot cycle)
 - Hit the cap without the gates green → **stop and ask the user** (see Escalation)
 
@@ -33,6 +34,13 @@ Track: `auditor_runs`, `bugbot_runs`, `cycle`.
 - Verdict is **Approve as-is**, or **Approve with trims** with every **Critical** and **Should fix** resolved
 - **Consider** items are optional — do not loop on them
 - Ticket backlog is noted for the user, **not** implemented now
+
+**test-condensing-auditor passes** when:
+
+- There were no added/changed tests, or
+- The report has no **Should fix** clusters, or every **Should fix** cluster was applied without dropping any case listed in the report
+- **Consider** items are optional — do not apply
+- If a **Should fix** cluster cannot be applied without dropping a case → skip that cluster and note it; remaining clusters must still be applied or absent
 
 **test-scrutinizer passes** when:
 
@@ -49,7 +57,7 @@ Track: `auditor_runs`, `bugbot_runs`, `cycle`.
 
 **Relevant tests pass** when the relevant-tests-selector subagent returns no commands (**Nothing to run: yes**), or every command it returns exits successfully with zero failures.
 
-**Gates green** = auditor + test-scrutinizer (if tests) + test suite + Bugbot pass with no further required changes → run the relevant-tests-selector sanity check → all relevant tests pass (or nothing to run) → proceed to commit per the user's git commit rules.
+**Gates green** = auditor + test-condensing-auditor (if tests) + test-scrutinizer (if tests) + test suite + Bugbot pass with no further required changes → run the relevant-tests-selector sanity check → all relevant tests pass (or nothing to run) → proceed to commit per the user's git commit rules.
 
 ## Scope anchor
 
@@ -68,6 +76,8 @@ User asks to commit (or pre-commit review)
   → diff-scope-auditor
   → fix only required auditor items (shrink/correct scope)
   → if Reject/redo or escalation triggers → human
+  → test-condensing-auditor (one task; sibling search in same file/module)
+  → apply Should-fix condensing only (preserve every listed case)
   → test-scrutinizer over tests added (shard by file or test if large)
   → fix only Critical/Should-fix test-suite items
   → run the test suite (with coverage if the repo has a known coverage rule)
@@ -82,7 +92,7 @@ User asks to commit (or pre-commit review)
   → else after budget → human
 ```
 
-Do **not** re-run test-scrutinizer or the test suite on later auditor/Bugbot cycles unless you changed tests again to satisfy a must-fix — then re-run only the affected tests before the next Bugbot.
+Do **not** re-run test-condensing-auditor, test-scrutinizer, or the test suite on later auditor/Bugbot cycles unless you changed tests again to satisfy a must-fix — then re-run only the affected tests before the next Bugbot.
 
 ### 1. Run diff-scope-auditor
 
@@ -113,11 +123,47 @@ Do not:
 
 If Verdict is **Reject / redo with narrower approach**, either apply the **Minimal alternative approach** within budget or escalate.
 
-### 3. Run test-scrutinizer (first pass only)
+### 3. Run test-condensing-auditor (first pass only)
 
 From the commit diff (same set as the scope snapshot), list **added or changed tests**: new test files, and new or modified test cases in existing test files.
 
-- **None** → skip this step; still run the test suite (step 5)
+- **None** → skip this step and step 4; continue to test-scrutinizer (step 5)
+- Do **not** search or judge tests in the parent. Use `git status` / `git diff` only to see whether any tests changed, then launch **one** Task (no per-file shards — the auditor must see sibling tests in the same file/module).
+
+Launch:
+
+- `subagent_type: "test-condensing-auditor"`
+- `description: "Test condensing auditor"`
+- `run_in_background: false`
+
+Prompt shape:
+
+```text
+Audit tests in this change for clusters that can be cleanly condensed, including new tests. Tests do not have to be identical. Recommend whatever condensed form fits, keep every current case, and add none. Produce the structured condensing report only. Do not recommend production-code changes, new cases, or other test-quality fixes. Do not implement fixes.
+
+Full Repository Path: <absolute repository path>
+Diff basis: <uncommitted changes | branch changes>
+Scope anchor:
+<scope anchor bullets>
+```
+
+Diff basis: match what will be committed (**uncommitted changes** vs **branch changes**), same as diff-scope-auditor and Bugbot.
+
+On failure: retry once (fix prompt shape; if `test-condensing-auditor` is unregistered, once as `generalPurpose` whose prompt starts with the full contents of `~/.cursor/agents/test-condensing-auditor.md`). If still failing → escalate. Tell the user a **Developer: Reload Window** (or restart Cursor) will register the subagent for later chats.
+
+### 4. Apply condensing fixes (parent only)
+
+- Apply each **Should fix** cluster with the **smallest** test-only edit the report describes
+- **Preserve** every assertion or case listed in the report. If applying the recommendation would drop any of them, skip that cluster and say so
+- Leave **Consider** unless the user explicitly asked outside the gate
+- Do **not** change production code, add new test files, or edit tests outside the reported clusters
+- Later diff-scope-auditor passes treat these cluster edits as in-scope gate work. Revert one only if it dropped a case, touched production code, or edited tests outside the report
+
+### 5. Run test-scrutinizer (first pass only)
+
+From the commit diff (same set as the scope snapshot), list **added or changed tests**: new test files, and new or modified test cases in existing test files.
+
+- **None** → skip this step; still run the test suite (step 7)
 - Do **not** review those tests in the parent. Identify paths/names from `git status` / `git diff` only, then launch Task.
 
 **Shard if large** so each subagent sees a bounded target:
@@ -149,7 +195,7 @@ Named tests:
 
 On failure: retry once (fix prompt shape; if `test-scrutinizer` is unregistered, once as `generalPurpose` whose prompt starts with the full contents of `~/.cursor/agents/test-scrutinizer.md`). If still failing → escalate. Tell the user a **Developer: Reload Window** (or restart Cursor) will register the subagent for later chats.
 
-### 4. Apply scrutinizer fixes (parent only)
+### 6. Apply scrutinizer fixes (parent only)
 
 - Resolve **Critical** and **Should fix** with the **smallest** test-only edits
 - Leave **Minor** unless trivial and clearly helpful
@@ -157,9 +203,9 @@ On failure: retry once (fix prompt shape; if `test-scrutinizer` is unregistered,
 - Do **not** add large new test files or out-of-scope coverage; a small missing complementary case for behavior this diff already claims to lock down is in scope
 - Ticket the rest for the user
 
-### 5. Run the test suite (first pass only)
+### 7. Run the test suite (first pass only)
 
-After scrutinizer (or immediately if there were no tests to audit), run the project's test suite covering the change.
+After scrutinizer (or after condensing if there were no tests to scrutinize, or immediately if there were no tests in the diff), run the project's test suite covering the change.
 
 - Use the repo's usual command (`package.json` `test`, `pytest`, `go test`, `cargo test`, `make test`, etc.)
 - If the default is a huge monorepo run and the repo has a targeted command for the touched package/module, use that
@@ -175,7 +221,7 @@ If the suite fails **or coverage is below the known rule**: apply **one** in-sco
 
 If there is no test runner / nothing to run, note that and continue to Bugbot.
 
-### 6. Run Bugbot
+### 8. Run Bugbot
 
 Launch exactly one `bugbot` subagent:
 
@@ -199,13 +245,13 @@ Diff selection:
 
 On failure: retry once per the usual Bugbot rules (fix prompt shape; if diff cannot be computed, once with `Diff: natural language` + `Change Description`). If still failing → escalate.
 
-### 7. Apply Bugbot fixes (parent only)
+### 9. Apply Bugbot fixes (parent only)
 
 - Fix only **in-scope must-fix** issues with the **smallest** correct patch
 - Prefer existing project patterns; no new libraries unless unavoidable for a real bug — if unavoidable, escalate
 - After fixes, continue the loop (auditor again if budget remains)
 
-### 8. Alternate until stable or budget
+### 10. Alternate until stable or budget
 
 After Bugbot fixes, re-run auditor to catch bloat. Then Bugbot again only if needed and budget remains. Stop early when the gates pass with no required changes.
 
@@ -215,6 +261,7 @@ After Bugbot fixes, re-run auditor to catch bloat. Then Bugbot again only if nee
 2. **Scope** wins over polish — no features, deps, or refactors to clear either side
 3. If Bugbot requires material new surface the auditor would reject → **escalate** with both summaries; do not expand
 4. Test-scrutinizer must not expand production scope; test-only Critical/Should-fix edits may land even if they add a few cases
+5. Test-condensing-auditor must not drop cases or touch production; a clean condensation is in-scope gate work even if it shrinks line count
 
 ## Escalation (stop and ask the user)
 
@@ -226,7 +273,7 @@ Stop immediately when any of:
 - Auditor notes repetitive scope increase, or Verdict is **Reject / redo** and a narrow redo is unclear
 - About to add a dependency, broad refactor, or unrelated modules to satisfy a finding
 - Oscillation (e.g. auditor removes tests ↔ Bugbot demands them back)
-- Bugbot / auditor / test-scrutinizer invocation fails twice
+- Bugbot / auditor / test-condensing-auditor / test-scrutinizer invocation fails twice
 - Test suite still failing after one in-scope fix-and-rerun (including unmet coverage when a coverage rule applies)
 - Relevant-tests-selector invocation fails twice
 - Any relevant automation/regression test failed (do not auto-fix and re-run in this gate)
@@ -244,7 +291,7 @@ Then finish with [Commit message suggestion](#commit-message-suggestion-required
 
 ## After the gates are green
 
-### 9. Run relevant-tests-selector (post-gate sanity check)
+### 11. Run relevant-tests-selector (post-gate sanity check)
 
 Follow the **relevant-tests-selector** skill (`~/.cursor/skills/relevant-tests-selector/SKILL.md`). Do not inline a second copy of that procedure.
 
@@ -252,9 +299,9 @@ Follow the **relevant-tests-selector** skill (`~/.cursor/skills/relevant-tests-s
 - If the subagent returns **Nothing to run: yes**, treat as pass and continue.
 - If any command fails or the selector cannot be launched after retries → **escalate** (do not commit, do not auto-fix and re-run).
 
-This step is a sanity check for **automation and regression tests influenced by the current code**, not a repeat of the first-pass unit/integration suite from step 5.
+This step is a sanity check for **automation and regression tests influenced by the current code**, not a repeat of the first-pass unit/integration suite from step 7.
 
-### 10. Commit or summarize
+### 12. Commit or summarize
 
 1. Briefly tell the user the gates and relevant-tests check passed (one short summary; mention any deferred ticket backlog and relevant-test counts when commands ran).
 2. Create the commit only if the user asked to commit — follow their git commit rules (status/diff/log, HEREDOC message, no push unless asked). Use the suggested commit message from the final step below when committing.
